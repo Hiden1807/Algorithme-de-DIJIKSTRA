@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>Kinshasa Transport </title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="text/javascript" src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+    <style>
+        #network-box { height: 500px; background: #fdfdfd; border-radius: 1rem; }
+        .tab-active { border-bottom: 4px solid #f97316; color: #1e3a8a; }
+    </style>
+</head>
+<body class="bg-slate-50 font-sans min-h-screen">
+
+    <nav class="bg-blue-900 text-white p-4 shadow-xl">
+        <div class="container mx-auto flex justify-between items-center">
+            <h1 class="text-2xl font-black italic text-orange-400">KIN-TRANSIT <span class="text-white not-italic text-sm"></span></h1>
+            <div class="flex gap-8 font-bold">
+                <button onclick="switchTab('nav')" id="btn-nav" class="tab-active py-2 transition-all">NAVIGATION</button>
+                <button onclick="switchTab('admin')" id="btn-admin" class="py-2 transition-all">ADMINISTRATION (TRAVAILLEURS)</button>
+            </div>
+        </div>
+    </nav>
+
+    <main class="container mx-auto p-6">
+        
+        <div id="tab-nav" class="flex flex-col lg:flex-row gap-6">
+            <div class="w-full lg:w-1/3 space-y-4">
+                <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+                    <h2 class="text-lg font-bold text-slate-700 mb-4">Calculer l'itinéraire</h2>
+                    <select id="sel-dep" class="w-full p-3 border rounded-xl mb-3 focus:ring-2 focus:ring-orange-400"></select>
+                    <select id="sel-arr" class="w-full p-3 border rounded-xl mb-4 focus:ring-2 focus:ring-orange-400"></select>
+                    <button onclick="calculer()" class="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold py-3 rounded-xl shadow-lg transition-transform active:scale-95">
+                        TROUVER LE CHEMIN LE PLUS COURT
+                    </button>
+                </div>
+                <div id="res-box" class="hidden bg-blue-900 text-white p-6 rounded-2xl shadow-xl animate-bounce-short">
+                    <p class="text-orange-400 text-xs font-bold uppercase">Résultat optimal</p>
+                    <p class="text-4xl font-black"><span id="res-temps">0</span> <span class="text-lg">min</span></p>
+                    <p id="res-chemin" class="mt-2 text-sm opacity-80"></p>
+                </div>
+            </div>
+            <div class="w-full lg:w-2/3 bg-white p-4 rounded-2xl shadow-sm border border-slate-200">
+                <div id="network-box"></div>
+            </div>
+        </div>
+
+        <div id="tab-admin" class="hidden space-y-6">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+                    <h3 class="font-bold text-slate-700 mb-4">Ajouter une route</h3>
+                    <div class="grid grid-cols-3 gap-2">
+                        <input type="text" id="add-dep" placeholder="Départ" class="border p-2 rounded-lg">
+                        <input type="text" id="add-arr" placeholder="Arrivée" class="border p-2 rounded-lg">
+                        <input type="number" id="add-temps" placeholder="Minutes" class="border p-2 rounded-lg">
+                    </div>
+                    <button onclick="ajouterRoute()" class="mt-4 w-full bg-blue-900 text-white py-2 rounded-lg font-bold">ENREGISTRER EN MYSQL</button>
+                </div>
+                <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 max-h-64 overflow-y-auto">
+                    <h3 class="font-bold text-slate-700 mb-4">Routes existantes (CRUD)</h3>
+                    <table class="w-full text-left text-sm">
+                        <tbody id="table-routes"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        let network = null;
+        let nodes = new vis.DataSet();
+        let edges = new vis.DataSet();
+
+        function switchTab(tab) {
+            document.getElementById('tab-nav').classList.toggle('hidden', tab !== 'nav');
+            document.getElementById('tab-admin').classList.toggle('hidden', tab !== 'admin');
+            document.getElementById('btn-nav').className = tab === 'nav' ? 'tab-active py-2' : 'py-2';
+            document.getElementById('btn-admin').className = tab === 'admin' ? 'tab-active py-2' : 'py-2';
+        }
+
+        async function init() {
+            const container = document.getElementById('network-box');
+            network = new vis.Network(container, {nodes, edges}, {
+                nodes: { shape: 'dot', size: 16, font: {size: 14, color: '#1e3a8a', bold: true}, color: {background: '#f97316', border: '#1e3a8a'} },
+                edges: { width: 2, color: '#cbd5e1', font: {size: 10, align: 'middle'} },
+                physics: { stabilization: true, barnesHut: { springLength: 150 } }
+            });
+            refreshData();
+        }
+
+        async function refreshData() {
+            const res = await fetch('/api/donnees');
+            const data = await res.json();
+            
+            nodes.clear(); edges.clear();
+            const selects = [document.getElementById('sel-dep'), document.getElementById('sel-arr')];
+            selects.forEach(s => s.innerHTML = '');
+
+            data.lieux.forEach(l => {
+                nodes.add({id: l.id, label: l.id});
+                selects.forEach(s => s.innerHTML += `<option value="${l.id}">${l.id}</option>`);
+            });
+
+            const table = document.getElementById('table-routes');
+            table.innerHTML = '';
+            data.routes.forEach(r => {
+                edges.add({id: r.id, from: r.depart, to: r.arrivee, label: r.temps + "m"});
+                table.innerHTML += `<tr class="border-b">
+                    <td class="py-2">${r.depart} ➔ ${r.arrivee} (${r.temps}m)</td>
+                    <td class="text-right"><button onclick="supprimerRoute(${r.id})" class="text-red-500 font-bold">Supprimer</button></td>
+                </tr>`;
+            });
+        }
+
+        async function calculer() {
+            const dep = document.getElementById('sel-dep').value;
+            const arr = document.getElementById('sel-arr').value;
+            const res = await fetch('/api/calculer', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({depart: dep, arrivee: arr})
+            });
+            const data = await res.json();
+            
+            document.getElementById('res-box').classList.remove('hidden');
+            document.getElementById('res-temps').innerText = data.temps;
+            document.getElementById('res-chemin').innerText = data.chemin.join(" ➔ ");
+
+            // Highlighting
+            edges.forEach(e => edges.update({id: e.id, color: '#cbd5e1', width: 2}));
+            for(let i=0; i < data.chemin.length - 1; i++) {
+                const edge = edges.get().find(e => (e.from == data.chemin[i] && e.to == data.chemin[i+1]) || (e.to == data.chemin[i] && e.from == data.chemin[i+1]));
+                if(edge) edges.update({id: edge.id, color: '#f97316', width: 6});
+            }
+        }
+
+        async function ajouterRoute() {
+            const d = document.getElementById('add-dep').value;
+            const a = document.getElementById('add-arr').value;
+            const t = document.getElementById('add-temps').value;
+            await fetch('/api/route', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({depart: d, arrivee: a, temps: t})});
+            refreshData();
+        }
+
+        async function supprimerRoute(id) {
+            await fetch(`/api/route?id=${id}`, {method: 'DELETE'});
+            refreshData();
+        }
+
+        window.onload = init;
+    </script>
+</body>
+</html>
+
